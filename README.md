@@ -20,9 +20,23 @@ The get and the delete are of the object as it was listed: each carries `ifGener
 
 A send target is read by `net::Target` in [xmip-core-library-net](https://github.com/IlleNilsson/xmip-core-library-net), the one reading of a URI every technology calls: scheme, authority, path and decoded query. Until 2026-09-28 it was read through the transport capability's `socket::target`, which split it on its first slash and left the query in the path.
 
+## What a send writes
+
+A Send Location's address is the endpoint alone, and every send names the empty target (`Configured::own_target`, `transport::destination::OWN`): the bucket its `bucket` setting names. Each Message is uploaded there as one object, its name the Location's `prefix` and the name the file family names a file by, written once in the transport capability (`transport::file_name::Naming::placed`; ADR-0024, amendment 2026-12-02): the name the Message was received under, `file.name` in its context; where it carries none, the Send Location's `name` pattern, `{message}` in it the Message's identifier; or the identifier alone. A name naming a path (`..`, `sub/order.edi`) is refused in words, permanently, and nothing is uploaded; the object's name is percent-encoded on the wire as every name is (`codec::percent`). An object already of the name is written over: two Messages received under one name leave the last one's object. A test or a tool that sends bytes it holds names the object itself, a name alone — its folder kept, `in/order.edi` — or `google-cloud-storage://bucket/name`; a name without a folder is uploaded under the prefix. Until 2026-12-02 a Send Location uploaded every Message under its endpoint's URL as the name, each over the one before (open problem 172).
+
+```toml
+[[applications.send_ports]]
+name = "Billing"
+address = "google-cloud-storage://https://storage.googleapis.com"
+[applications.send_ports.settings]
+bucket = "billing"
+prefix = "out/"                  # out/order-1001.edi, for order-1001.edi dropped in
+name = "order-{message}.edi"     # out/order-<identifier>.edi, for one received otherwise
+```
+
 ## The declaration
 
-What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `bucket`, `prefix` and `timeout`, and `SCHEMES`, `google-cloud-storage`. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on — the http technology, and with it TLS — are behind the default feature, and `tls`, which is code, turns the default on with it. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check a Cloud Storage Location's settings though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
+What a Location of this technology is configured with is two `const`s in its `declaration` module, `src/declaration.rs`, beside the code, which `Configured` reads (ADR-0064, amendment 2026-11-26): `declaration::SETTINGS`, `bucket`, `prefix` — a Receive Location's and a Send Location's — the capability's `name` (`transport::file_name::PATTERN`) and `timeout`, and `SCHEMES`, `google-cloud-storage`. Built with its `declaration` feature alone (`--no-default-features --features declaration`), the crate is those and nothing more: its code and every crate the code is built on — the http technology, and with it TLS — are behind the default feature, and `tls`, which is code, turns the default on with it. So the library the surfaces load carries it without the code, through the gathering crate xmip-core-declaration (open problem 48), and the language server and the desktop suggest and check a Cloud Storage Location's settings though no node in their process loaded the technology. `test/Declaration.Test.ps1` in the estate holds that the declaration builds nothing the transport capability does not.
 
 ## Verification
 

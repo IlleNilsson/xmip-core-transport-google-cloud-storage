@@ -12,7 +12,11 @@
 //! neither read nor deleted, and the next listing takes it as a new
 //! arrival; one refused stays where it lies and is not received again
 //! while its generation is unchanged, one whose cycle failed stays for the
-//! next receive; a Send Location uploads a Stream as an object. Both
+//! next receive; a Send Location uploads each Message as an object under
+//! its prefix, named as the file family names a file
+//! (`transport::file_name`; ADR-0024, amendment 2026-12-02): the name it
+//! was received under, else the Location's `name` pattern or its
+//! identifier. Both
 //! present a bearer token over plain HTTP/1.1 on a socket — `https://` with
 //! the `tls` feature, which is the http technology's TLS (ADR-0033). The
 //! token is the Location's secret, `secret = "<name>"`, a `password` the
@@ -39,8 +43,9 @@
 //! answers the same claim for one object by its address.
 //!
 //! The origin URI is the object under the scheme that is the technology's
-//! name: `google-cloud-storage://bucket/in/order-1.edi`. A send target is
-//! the same form, or a name alone in this transport's bucket.
+//! name: `google-cloud-storage://bucket/in/order-1.edi`. A Send Location
+//! names the empty target, its bucket and prefix; a test or a tool names
+//! the same form as an origin, or a name alone in this transport's bucket.
 //!
 //! **Built with its `declaration` feature alone** the crate is
 //! [`declaration`].
@@ -72,7 +77,7 @@ use transport::error::{Result, protocol_error};
 #[cfg(feature = "default")]
 use transport::loopback::{FarEnd, LOOPBACK_TIMEOUT, Loopback};
 #[cfg(feature = "default")]
-use transport::{ArrivalIdentity, NodeStart, claim::Claimant, listed::Claims};
+use transport::{ArrivalIdentity, NodeStart, claim::Claimant, file_name::Naming, listed::Claims};
 #[cfg(feature = "default")]
 use transport::{Arrived, Configured, Directions, ResourceClaim, Transport};
 #[cfg(feature = "default")]
@@ -96,6 +101,9 @@ pub struct GcsTransport {
     bucket: String,
     token: String,
     prefix: String,
+    /// How a send names the object it uploads: its Location's `name`
+    /// pattern.
+    naming: Naming,
     timeout: Option<Duration>,
     /// The connections kept to the service, shared by every client this
     /// makes.
@@ -121,6 +129,7 @@ impl GcsTransport {
             bucket: bucket.to_string(),
             token: String::new(),
             prefix: String::new(),
+            naming: Naming::default(),
             timeout: None,
             connections: Connections::new(),
             claims: Claims::new(Claimant::process()),
@@ -135,7 +144,7 @@ impl GcsTransport {
         self
     }
 
-    /// Receive only what is under `prefix` — `in/`, say.
+    /// Receive only what is under `prefix` — `in/`, say — and send under it.
     #[must_use]
     pub fn with_prefix(mut self, prefix: &str) -> Self {
         self.prefix = prefix.to_string();
@@ -171,7 +180,8 @@ impl GcsTransport {
 
     /// Where a target names the bucket and object itself —
     /// `google-cloud-storage://bucket/name` — or is a name alone in this
-    /// transport's bucket.
+    /// transport's bucket; the empty target, a Send Location's, names the
+    /// bucket alone.
     fn resolve<'a>(&'a self, target: &'a str) -> (&'a str, &'a str) {
         Target::under(Self::SCHEMES, target).map_or((&self.bucket, target), |named| {
             (named.authority(), named.path())
@@ -211,10 +221,14 @@ impl Transport for GcsTransport {
         )
     }
 
+    /// One object, its name the prefix and the name the Message carries,
+    /// else the Location's pattern's or its identifier
+    /// ([`Naming::placed`]); the name a test or a tool gave, where it sent
+    /// bytes it holds. An object of the name is written over.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
-        let bytes: &[u8] = &outgoing.gather()?;
-        let (bucket, name) = self.resolve(target);
-        self.client()?.put(bucket, name, bytes)
+        let (bucket, path) = self.resolve(target);
+        let name = self.naming.placed(&outgoing, path, &self.prefix, bucket)?;
+        self.client()?.put(bucket, &name, &outgoing.gather()?)
     }
 
     fn claims(&self) -> Option<&dyn ResourceClaim> {
@@ -231,6 +245,12 @@ impl Configured for GcsTransport {
         Some(&mut self.timeout)
     }
 
+    /// The empty target: the bucket the Location's settings name, the
+    /// address the endpoint alone (ADR-0024, amendment 2026-12-02).
+    fn own_target(_address: &str) -> &str {
+        transport::destination::OWN
+    }
+
     /// The bearer token is the Location's secret, never a setting
     /// ([`Configured::secured_by`]); the transport is built without it.
     fn configured(address: &str, settings: &Read) -> Result<Self> {
@@ -238,6 +258,7 @@ impl Configured for GcsTransport {
         if let Some(prefix) = settings.optional_text("prefix") {
             transport = transport.with_prefix(prefix);
         }
+        transport.naming = Naming::read(settings);
         Ok(transport)
     }
 
@@ -354,18 +375,63 @@ mod tests {
             "the token is the Location's secret, which secured_by gives"
         );
         let Err(refused) = GcsTransport::open(endpoint, Applies::Send, &given[1..2]) else {
-            panic!("bucket is required, and a Send Location has no prefix");
+            panic!("bucket is required");
         };
         assert!(
             refused.message.contains("\"bucket\""),
             "{}",
             refused.message
         );
-        assert!(
-            refused.message.contains("\"prefix\""),
-            "{}",
-            refused.message
+        let named = [("name".to_string(), Given::Text("n".to_string()))];
+        let Err(refused) = GcsTransport::open(endpoint, Applies::Receive, &named) else {
+            panic!("a Receive Location names nothing it writes");
+        };
+        assert!(refused.message.contains("\"name\""), "{refused}");
+    }
+
+    /// Two Messages sent to one Location land as two objects under its
+    /// prefix, each under the name it was received under, and one carrying
+    /// none under the Location's pattern, as the file family names a file;
+    /// held bytes sent to the Location's own target name nothing, and are
+    /// refused before a request is made.
+    #[test]
+    fn each_message_is_uploaded_under_its_own_name_in_the_prefix() {
+        use transport::file_name::received_as;
+        let (listener, address) = socket::bind_tcp("127.0.0.1:0").expect("bind");
+        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
+        let given = [
+            text("bucket", "orders"),
+            text("prefix", "out/"),
+            text("name", "order-{message}.edi"),
+        ];
+        let location = format!("google-cloud-storage://http://{address}");
+        let near = GcsTransport::open(&location, Applies::Send, &given)
+            .expect("built")
+            .with_token("ya29.token")
+            .timing_out_after(Duration::from_secs(2));
+        let far_end = serve(near.session(), listener, 3);
+        let (own, message) = (GcsTransport::own_target(&location), "0199f0a1-7c2e-7000");
+        for name in [Some("1.edi"), Some("2.edi"), None] {
+            let context = received_as(name);
+            let body = name.unwrap_or("patterned").as_bytes();
+            let outgoing = transport::Outgoing::held(body).carrying(&context);
+            near.send_from(own, outgoing.of_message(message))
+                .expect("uploaded");
+        }
+        let refused = near.send(own, b"held").expect_err("names nothing");
+        assert!(refused.message.contains("names no file"), "{refused}");
+        let (session, events) = far_end.join().expect("thread");
+        let stored =
+            |name: &str, bytes: &[u8]| Event::Stored(Taken::new(origin("orders", name), bytes));
+        assert_eq!(
+            events,
+            [
+                stored("out/1.edi", b"1.edi"),
+                stored("out/2.edi", b"2.edi"),
+                stored(&format!("out/order-{message}.edi"), b"patterned"),
+            ]
         );
+        assert_eq!(session.objects().len(), 3, "none written over another");
     }
 
     fn node(endpoint: &str, token: &str) -> GcsTransport {

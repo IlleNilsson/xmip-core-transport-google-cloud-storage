@@ -5,7 +5,8 @@ use xcore::settings::{Applies, Kind, Presence, Setting, Settings};
 
 /// Every setting a Location takes beyond its address, the JSON API's
 /// endpoint, `https://storage.googleapis.com` in the cloud. The bearer
-/// token is the Location's `secret`, never a setting.
+/// token is the Location's `secret`, never a setting. A Send Location's
+/// `name` is the capability's pattern (`transport::file_name::PATTERN`).
 pub const SETTINGS: &Settings = &Settings {
     technology: env!("CARGO_PKG_NAME"),
     settings: &[
@@ -20,10 +21,12 @@ pub const SETTINGS: &Settings = &Settings {
             name: "prefix",
             kind: Kind::Text,
             presence: Presence::Optional,
-            meaning: "Only the objects whose names start with it are received; every \
-                      object when left out.",
-            applies: Applies::Receive,
+            meaning: "Only the objects whose names start with it are received, and each \
+                      object sent is named starting with it; every object, and the name \
+                      alone, when left out.",
+            applies: Applies::Both,
         },
+        transport::file_name::PATTERN,
         transport::configured::timeout(
             Applies::Both,
             None,
