@@ -22,11 +22,12 @@
 use std::time::Duration;
 
 use serde_json::Value;
+use transport::Outgoing;
 use transport::error::{Result, protocol_error};
 use transport::listed::{AsListed, Object};
 
 use codec::percent::encode;
-use http::endpoint::{Connections, Offer};
+use http::endpoint::{Body, Connections, Offer};
 use http::status;
 use net::Endpoint;
 use net::http::{Request, Response};
@@ -132,13 +133,14 @@ impl Client {
         judge(answer).map(|answer| Some(answer.body))
     }
 
-    /// Upload `bytes` as the object `name` in `bucket`, in one piece, over
-    /// whatever lies there.
+    /// Upload `body` as the object `name` in `bucket`, in one piece, over
+    /// whatever lies there, written as it is read.
     ///
     /// # Errors
-    /// Where the endpoint refused or could not be reached.
-    pub fn put(&self, bucket: &str, name: &str, bytes: &[u8]) -> Result<()> {
-        self.call(upload(bucket, name, bytes)).map(|_| ())
+    /// Where the endpoint refused or could not be reached, or `body` could
+    /// not be read.
+    pub fn put(&self, bucket: &str, name: &str, body: &dyn Body) -> Result<()> {
+        judge(self.exchange_from(upload(bucket, name), body)?).map(|_| ())
     }
 
     /// Upload `bytes` as the object `name` in `bucket` only where no object
@@ -150,7 +152,8 @@ impl Client {
     /// Where the endpoint refused for another reason or could not be
     /// reached, or answered no object resource naming its `generation`.
     pub fn put_new(&self, bucket: &str, name: &str, bytes: &[u8]) -> Result<Option<String>> {
-        let answer = self.exchange(upload(bucket, name, bytes).query(IF_GENERATION_MATCH, "0"))?;
+        let request = upload(bucket, name).query(IF_GENERATION_MATCH, "0");
+        let answer = self.exchange_from(request, &Outgoing::held(bytes))?;
         if answer.status == PRECONDITION_FAILED {
             return Ok(None);
         }
@@ -184,12 +187,19 @@ impl Client {
     }
 
     /// The answer to `request`, whatever its status.
-    fn exchange(&self, request: Request) -> Result<Response> {
+    fn exchange(&self, mut request: Request) -> Result<Response> {
+        let body = std::mem::take(&mut request.body);
+        self.exchange_from(request, &Outgoing::held(&body))
+    }
+
+    /// The answer to `request`'s head, its body `body` written after it as
+    /// it is read, whatever its status.
+    fn exchange_from(&self, request: Request, body: &dyn Body) -> Result<Response> {
         let request = request
             .header("Host", &self.endpoint.authority())
             .header("Authorization", &format!("Bearer {}", self.token));
         self.connections
-            .exchange(&self.endpoint, self.timeout, Offer::Http11, &request)
+            .exchange_from(&self.endpoint, self.timeout, Offer::Http11, &request, body)
     }
 }
 
@@ -210,13 +220,13 @@ fn object(bucket: &str, name: &str) -> String {
     format!("{}/{}", objects(bucket), encode(name, false))
 }
 
-/// The media upload of `bytes` as the object `name` in `bucket`.
-fn upload(bucket: &str, name: &str, bytes: &[u8]) -> Request {
+/// The head of a media upload as the object `name` in `bucket`, its body
+/// the object's bytes written after it.
+fn upload(bucket: &str, name: &str) -> Request {
     Request::new("POST", format!("/upload{}", objects(bucket)))
         .query("uploadType", "media")
         .query("name", name)
         .header("Content-Type", "application/octet-stream")
-        .body(bytes)
 }
 
 /// A 2xx answer as it is; anything else as a failure naming the status and
@@ -270,8 +280,11 @@ mod tests {
     #[test]
     fn the_calls_reach_a_session_and_come_back_shaped_as_the_json_api_shapes_them() {
         let (client, far_end) = both_ends(6);
-        client.put("orders", "in/a b.edi", b"UNA").expect("put");
-        client.put("orders", "out/c.edi", b"UNB").expect("put");
+        for (name, bytes) in [("in/a b.edi", b"UNA"), ("out/c.edi", b"UNB")] {
+            client
+                .put("orders", name, &Outgoing::held(bytes))
+                .expect("put");
+        }
         assert_eq!(
             client.list("orders", "in/").expect("list"),
             vec![("in/a b.edi".to_string(), "1".to_string())],
@@ -294,7 +307,9 @@ mod tests {
     #[test]
     fn a_condition_not_met_or_an_object_gone_is_changed_and_one_already_there_exists() {
         let (client, far_end) = both_ends(9);
-        client.put("orders", "in/a", b"one").expect("generation 1");
+        client
+            .put("orders", "in/a", &Outgoing::held(b"one"))
+            .expect("generation 1");
         let there = client.put_new("orders", "in/a", b"two").expect("412");
         assert_eq!(there, None, "exists");
         let written = client.put_new("orders", "in/b", b"new").expect("written");

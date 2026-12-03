@@ -216,19 +216,20 @@ impl Transport for GcsTransport {
     }
 
     fn sending(&self) -> transport::Sending {
-        transport::Sending::Gathered(
-            "the HTTP client writes a request whole, its length counted from it",
+        transport::Sending::Streamed(
+            "the media upload's body is written as it is read, its Content-Length the Message's",
         )
     }
 
     /// One object, its name the prefix and the name the Message carries,
     /// else the Location's pattern's or its identifier
     /// ([`Naming::placed`]); the name a test or a tool gave, where it sent
-    /// bytes it holds. An object of the name is written over.
+    /// bytes it holds. An object of the name is written over, as the
+    /// Message is read.
     fn send_from(&self, target: &str, outgoing: transport::Outgoing<'_>) -> Result<()> {
         let (bucket, path) = self.resolve(target);
         let name = self.naming.placed(&outgoing, path, &self.prefix, bucket)?;
-        self.client()?.put(bucket, &name, &outgoing.gather()?)
+        self.client()?.put(bucket, &name, &outgoing)
     }
 
     fn claims(&self) -> Option<&dyn ResourceClaim> {
