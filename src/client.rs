@@ -4,7 +4,8 @@
 //! The JSON API, because it is one HTTP call per operation and answers in
 //! a shape serde reads. Obtaining the token is outside this crate: a
 //! Location is configured with one — from a service account, a metadata
-//! server, or an operator — and hands it on as `Authorization: Bearer`.
+//! server, or an operator — and hands on what its identity's presenter
+//! says of it, `Authorization: Bearer` (`authenticate/bearer`), as it is.
 //!
 //! A listing stamps each object with its `generation`, and a receive gets
 //! and deletes it on the condition `ifGenerationMatch` that it still lies
@@ -34,7 +35,7 @@ use net::http::{Request, Response};
 
 pub struct Client {
     endpoint: Endpoint,
-    token: String,
+    authorization: String,
     timeout: Option<Duration>,
     /// The connections kept to the service, shared with the transport
     /// that made this client.
@@ -43,14 +44,15 @@ pub struct Client {
 
 impl Client {
     /// Speak to the Cloud Storage endpoint at `endpoint` — `http://host:port`
-    /// or `https://host:port` — presenting `token`.
+    /// or `https://host:port` — presenting `authorization`, the `Authorization`
+    /// value its identity's presenter said: `Bearer <token>`.
     ///
     /// # Errors
     /// Where `endpoint` is not an HTTP URL.
-    pub fn new(endpoint: &str, token: &str) -> Result<Self> {
+    pub fn new(endpoint: &str, authorization: &str) -> Result<Self> {
         Ok(Self {
             endpoint: Endpoint::parse(endpoint)?,
-            token: token.to_string(),
+            authorization: authorization.to_string(),
             timeout: None,
             connections: Connections::new(),
         })
@@ -197,7 +199,7 @@ impl Client {
     fn exchange_from(&self, request: Request, body: &dyn Body) -> Result<Response> {
         let request = request
             .header("Host", &self.endpoint.authority())
-            .header("Authorization", &format!("Bearer {}", self.token));
+            .header("Authorization", &self.authorization);
         self.connections
             .exchange_from(&self.endpoint, self.timeout, Offer::Http11, &request, body)
     }
@@ -247,7 +249,7 @@ fn reason(response: &Response) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{Event, Session};
+    use crate::session::{Event, Session, bearer};
     use std::assert_matches;
     use std::thread::JoinHandle;
     use transport::{Taken, socket};
@@ -263,7 +265,7 @@ mod tests {
                 .collect();
             (session, events)
         });
-        let client = Client::new(&format!("http://{address}"), "ya29.token")
+        let client = Client::new(&format!("http://{address}"), &bearer("ya29.token"))
             .expect("endpoint")
             .timing_out_after(Duration::from_secs(2));
         (client, far_end)
