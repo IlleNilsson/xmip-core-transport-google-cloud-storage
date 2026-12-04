@@ -3,7 +3,7 @@ name = "xmip-core-transport-google-cloud-storage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-google-cloud-storage"
+repository = "https://github.com/xmip-io/xmip-core-transport-google-cloud-storage"
 description = "Google Cloud Storage transport: the JSON API with a bearer token — list a prefix, get and delete each object, upload a Stream as an object — a bucket prefix is a Location. A xmip-core-transport technology."
 publish.workspace = true
 
